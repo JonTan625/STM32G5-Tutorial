@@ -1,0 +1,192 @@
+--- a/examples/hal/gpio/exti/application/main.c
++++ b/examples/hal/gpio/exti/application/main.c
+@@ -27,7 +27,6 @@
+ 
+ /* Private functions prototype -----------------------------------------------*/
+ static void error_handler(void);
+-static void success_handler(void);
+ 
+ /** brief:  The application entry point.
+   * retval: none but we specify int to comply with C99 standard
+@@ -58,27 +57,16 @@
+       */
+     ExecStatus = app_init();
+ 
+-    if (ExecStatus != EXEC_STATUS_ERROR)
++    /* G5 #03: run continuously to respond to every B1 (PC13) EXTI13 press */
++    while (ExecStatus != EXEC_STATUS_ERROR)
+     {
+       ExecStatus = app_process();
+     }
+ 
+-    if (ExecStatus == EXEC_STATUS_OK)
+-    {
+-      ExecStatus = app_deinit();
+-    }
+-
+   } /* end applicative part */
+ 
+-  /* Report the example status */
+-  if (ExecStatus == EXEC_STATUS_OK)
+-  {
+-    success_handler();
+-  }
+-  else
+-  {
+-    error_handler();
+-  }
++  /* Reaching this point means an error occurred */
++  error_handler();
+ 
+   /* This point must not be reached */
+   return (0);
+@@ -103,16 +91,6 @@
+   }
+ } /* end error_handler */
+ 
+-/** brief:  Success notification
+-  * retval: None (infinite loop)
+-  */
+-static void success_handler(void)
+-{
+-  /* Report success: status LED remains turned on */
+-  led_on(MX_STATUS_LED);
+-  while (1);
+-} /* end success_handler */
+-
+ /** Redefines the HardFault handler from the startup file.
+   * brief:  Hard Fault Handler
+   * retval: None (infinite loop)
+--- a/examples/hal/gpio/exti/application/example.c
++++ b/examples/hal/gpio/exti/application/example.c
+@@ -19,34 +19,45 @@
+ 
+ /* Private typedef -----------------------------------------------------------*/
+ /* Private define ------------------------------------------------------------*/
++/* G5 #03: B1 (PC13) has no hardware debounce capacitor (UM3659); apply 50 ms guard window */
++#define BTN_DEBOUNCE_GUARD_MS 50U
++
+ /* Private macro -------------------------------------------------------------*/
+ /* Private variables ---------------------------------------------------------*/
+ hal_exti_handle_t *pEXTI; /* pointer referencing the EXTI handle from the generated code */
+ 
+-/** Variable to check the EXTI interrupt detection via the IRQ CallBack.
+-  * Declared as volatile because updated from an external event (interrupt).
+-  */
+-volatile uint8_t ExtiDetected = 0;
++/* G5 #03: volatile variables for ISR-to-main handoff and debugger Watch cross-check */
++volatile uint8_t  g_btn_event_flag     = 0U;
++volatile uint32_t g_exti_raw_irq_count = 0U;
++volatile uint32_t g_btn_valid_count    = 0U;
++volatile uint32_t g_last_valid_tick    = 0U;
++volatile uint32_t g_pc13_idr_snapshot  = 0U;
++volatile uint32_t g_pg3_odr_snapshot   = 0U;
++volatile uint32_t g_exti_rpr1_in_cb    = 0U;
+ 
+ /* Private functions prototype -----------------------------------------------*/
+ static void UserDetectedExtiCallback(hal_exti_handle_t *hexti, hal_exti_trigger_t trigger);
+ 
+ /** ########## Step 1 ##########
+-  * Configures a GPIO pin with register callback linked to the corresponding EXTI line.
++  * Configures PC13/PG3 and EXTI13, registers callback, and enables EXTI13 interrupt.
+   */
+ app_status_t app_init(void)
+ {
+   app_status_t return_status = EXEC_STATUS_ERROR;
+ 
+-  mx_example_exti_trigger_init();
++  if (mx_example_exti_trigger_init() != SYSTEM_OK)
++  {
++    return EXEC_STATUS_ERROR;
++  }
++
+   pEXTI = mx_example_exti_trigger_gethandle();
+ 
+   if (pEXTI != NULL)
+   {
+-    /* Associates user callback function to any interrupt edge event*/
+-    if (HAL_EXTI_RegisterTriggerCallback(pEXTI, &UserDetectedExtiCallback) == HAL_OK)
++    if ((HAL_EXTI_RegisterTriggerCallback(pEXTI, &UserDetectedExtiCallback) == HAL_OK) &&
++        (HAL_EXTI_Enable(pEXTI, HAL_EXTI_MODE_INTERRUPT) == HAL_OK))
+     {
+-      PRINTF("[INFO] Step 1: Device initialization COMPLETED.\n");
++      PRINTF("[INFO] Step 1: EXTI13 (PC13) & LED (PG3) ready.\n");
+       return_status = EXEC_STATUS_INIT_OK;
+     }
+   }
+@@ -55,46 +66,48 @@
+ } /* end app_init */
+ 
+ 
++/** ########## Step 2 ##########
++  * Sleeps with WFI until EXTI13 sets g_btn_event_flag, then debounces and toggles PG3 (LD1).
++  */
+ app_status_t app_process(void)
+ {
+-  app_status_t return_status = EXEC_STATUS_ERROR;
+-
+-  /** ########## Step 2 ##########
+-    * Starts the EXTI line and wait for the interrupt.
+-    * User callback function is called when the interrupt is triggered (step 3).
+-    */
+-  if (HAL_EXTI_Enable(pEXTI, HAL_EXTI_MODE_INTERRUPT) == HAL_OK)
++  while (g_btn_event_flag == 0U)
+   {
+-    PRINTF("[INFO] Step 2: Waiting for the configured EXTI interrupt.\n");
+-    while (ExtiDetected == 0)
+-    {
+-      /** Awaiting Step 3 completion
+-        * Put CPU in Wait For Interrupt state. An EXTI interrupt or a SystTick interrupt can wake up the CPU.
+-        * @user: This process is used to illustrate the interest of the interrupt mode.
+-        *        It can be replaced by your own code.
+-        */
+-      __WFI();
+-    };
+-    return_status = EXEC_STATUS_OK;
+-    PRINTF("[INFO] Step 3: Interrupt detected on EXTI.\n");
+-  }
+-  else
+-  {
+-    PRINTF("[ERROR] Step 2: EXTI start error\n");
++    __WFI();
+   }
+ 
+-  return return_status;
++  g_btn_event_flag = 0U;
++
++  uint32_t now = HAL_GetTick();
++  if ((g_btn_valid_count == 0U) || ((now - g_last_valid_tick) >= BTN_DEBOUNCE_GUARD_MS))
++  {
++    GPIO_TypeDef *p_gpiog = HAL_GPIO_GetLLInstance(PG3_PORT);
++
++    g_last_valid_tick = now;
++    g_btn_valid_count++;
++    HAL_GPIO_TogglePin(PG3_PORT, PG3_PIN);
++    g_pg3_odr_snapshot = ((p_gpiog->ODR & PG3_PIN) != 0U) ? 1U : 0U;
++    PRINTF("[INFO] B1 valid press #%" PRIu32 " (raw IRQ=%" PRIu32 "), PG3 ODR=%" PRIu32 "\n",
++           g_btn_valid_count, g_exti_raw_irq_count, g_pg3_odr_snapshot);
++  }
++
++  return EXEC_STATUS_OK;
+ } /* end app_process */
+ 
+ 
+ /** ########## Step 3 ##########
+-  *  Defines the user callback function.
+-  *  This function is triggered when the EXTI interrupt happens according to the configured edge.
++  * Lightweight EXTI13 callback: never call HAL_Delay() here (EXTI13 prio 0 > SysTick prio 15).
+   */
+ static void UserDetectedExtiCallback(hal_exti_handle_t *hexti, hal_exti_trigger_t trigger)
+ {
++  STM32_UNUSED(hexti);
+   STM32_UNUSED(trigger);
+-  ExtiDetected = 1;
++
++  g_exti_raw_irq_count++;
++  g_pc13_idr_snapshot = LL_GPIO_IsInputPinSet(GPIOC, LL_GPIO_PIN_13);
++  /* HAL_EXTI_IRQHandler() clears EXTI_RPR1.RPIF13 (W1C) before calling this callback -> reads 0 */
++  g_exti_rpr1_in_cb   = LL_EXTI_IsActiveRisingFlag_0_31(LL_EXTI_LINE_13);
++  g_btn_event_flag    = 1U;
+ }
+ 
+ 

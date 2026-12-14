@@ -1,0 +1,35 @@
+--- a/examples/hal/gpio/toggle/application/main.c
++++ b/examples/hal/gpio/toggle/application/main.c
+@@ -20,7 +20,7 @@
+ /* Private typedef -----------------------------------------------------------*/
+ /* Private define ------------------------------------------------------------*/
+ /* @user: configure the delay in milliseconds between 2 loop rounds */
+-#define EXAMPLE_LOOP_DELAY_MS 100U
++#define EXAMPLE_LOOP_DELAY_MS 500U /* G5 #02: 500 ms half-period -> 1 Hz full blink cycle */
+ 
+ /* Private macro -------------------------------------------------------------*/
+ /* Private variables ---------------------------------------------------------*/
+--- a/examples/hal/gpio/toggle/application/example.c
++++ b/examples/hal/gpio/toggle/application/example.c
+@@ -21,6 +21,9 @@
+ /* Private define ------------------------------------------------------------*/
+ /* Private macro -------------------------------------------------------------*/
+ /* Private variables ---------------------------------------------------------*/
++/* G5 #02: observable variables for debugger Watch vs GPIOG->ODR register cross-check */
++volatile uint32_t g_toggle_count = 0U;
++volatile uint32_t g_pg3_odr_snapshot = 0U;
+ /* Private functions prototype -----------------------------------------------*/
+ 
+ /** ########## Step 1 ##########
+@@ -44,7 +47,11 @@
+   */
+ app_status_t app_process(void)
+ {
++  GPIO_TypeDef *p_gpio = HAL_GPIO_GetLLInstance(MX_EXAMPLE_GPIO_PORT);
++
+   HAL_GPIO_TogglePin(MX_EXAMPLE_GPIO_PORT, MX_EXAMPLE_GPIO_PIN);
++  g_toggle_count++;
++  g_pg3_odr_snapshot = ((p_gpio->ODR & MX_EXAMPLE_GPIO_PIN) != 0U) ? 1U : 0U;
+   return EXEC_STATUS_OK;
+ } /* end app_process */
+ 
